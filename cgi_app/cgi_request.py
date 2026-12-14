@@ -5,13 +5,40 @@
 оскільки в ньому передається токен перевірки диспетчера доступу.
 Поле 'env' замінено на 'headers' (за результатами попередніх ДЗ: заголовки
 у традиційному стилі Cache-Control: max-age=0).
+
+Д.З. (Диспетчер доступу): удосконалити роботу з query params: передбачити
+можливість формування масиву (list) за умови дублювання ключа параметру:
+?x=10&x=20&y=30  ->  x:[10,20], y:30
+Поодинокий ключ лишається рядком, повторений стає списком у порядку появи.
 Сирий QUERY_STRING у запит не потрапляє; контролери бачать лише розібрані
 query_params, з яких токен диспетчера вже вилучено.
 """
 from dataclasses import asdict, dataclass, field
+from urllib.parse import unquote_plus
 
 HEADER_PREFIX = "HTTP_"
 TOKEN_PARAM = "access-token"
+
+
+def parse_query(query_string: str) -> dict[str, str | list[str]]:
+    """Розбирає рядок запиту. Повторений ключ -> list, поодинокий -> str.
+
+    Токен диспетчера (access-token) вилучається. Ключі й значення декодуються
+    (%XX, +). Параметри без '=' ігноруються.
+    """
+    params: dict[str, str | list[str]] = {}
+    for part in query_string.split("&"):
+        key, sep, value = part.partition("=")
+        key, value = unquote_plus(key), unquote_plus(value)
+        if not sep or key == TOKEN_PARAM:        # токен диспетчера контролерам не потрібен
+            continue
+        if key not in params:
+            params[key] = value
+        elif isinstance(params[key], list):
+            params[key].append(value)
+        else:                                     # другий раз той самий ключ: str -> list
+            params[key] = [params[key], value]
+    return params
 
 
 def header_name(env_key: str) -> str:
@@ -27,7 +54,7 @@ class CgiRequest:
     path_action: str | None = None
     path_id: str | None = None
     headers: dict[str, str] = field(default_factory=dict)
-    query_params: dict[str, str] = field(default_factory=dict)
+    query_params: dict[str, str | list[str]] = field(default_factory=dict)
 
     @classmethod
     def from_env(cls, env: dict[str, str]) -> "CgiRequest":
@@ -35,11 +62,7 @@ class CgiRequest:
         headers = {header_name(k): v for k, v in env.items() if k.startswith(HEADER_PREFIX)}
         path = env.get("REQUEST_URI", "/").split("?", 1)[0]
 
-        query_params = {}
-        for part in env.get("QUERY_STRING", "").split("&"):
-            key, sep, value = part.partition("=")
-            if sep and key != TOKEN_PARAM:       # токен диспетчера контролерам не потрібен
-                query_params[key] = value
+        query_params = parse_query(env.get("QUERY_STRING", ""))
 
         parts = [p for p in path.split("/", 3) if p]
         return cls(
